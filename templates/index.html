@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meteora Claims Calendar</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="container">
+    <header class="toolbar">
+      <a class="month-link" href="/?year={{ prev_year }}&month={{ prev_month }}">&#8592; Prev</a>
+      <h1>{{ month_title }}</h1>
+      <a class="month-link" href="/?year={{ next_year }}&month={{ next_month }}">Next &#8594;</a>
+    </header>
+
+    <p class="meta">
+      Showing Meteora `claim_fee` / `claim_reward` transactions. {{ row_count }} claim rows in this month (UTC). Monthly total (USD): {{ month_total_usd_text }}.
+    </p>
+
+    <section class="calendar">
+      {% for weekday in weekday_names %}
+      <div class="weekday">{{ weekday }}</div>
+      {% endfor %}
+
+      {% for week in calendar_grid %}
+        {% for day in week %}
+          {% if day == 0 %}
+          <div class="day empty"></div>
+          {% else %}
+          {% set day_entry = day_data.get(day) %}
+          <div class="day {% if day_entry %}has-data{% endif %}">
+            <div class="day-header">
+              <div class="day-number">{{ day }}</div>
+              {% if day_entry %}
+              <div class="day-total">{{ day_entry.day_total_usd_text }}</div>
+              {% endif %}
+            </div>
+
+            {% if day_entry %}
+            <div class="totals">
+              {% for total in day_entry.totals %}
+              <div class="total-row">
+                <span class="mint" title="{{ total.mint }}">
+                  {{ total.symbol }}
+                </span>
+                <span class="amount">{{ total.amount_text }}</span>
+              </div>
+              {% endfor %}
+            </div>
+
+            <details class="tx-details">
+              <summary>{{ day_entry.transactions|length }} tx</summary>
+              <div class="tx-list">
+                {% for tx in day_entry.transactions %}
+                <article class="tx-card">
+                  <a
+                    href="https://solscan.io/tx/{{ tx.signature }}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >{{ tx.signature_short }}</a>
+                  <div class="tx-time">{{ tx.time_text }}</div>
+                  {% for claim in tx.claims %}
+                  <div class="claim-row">
+                    <span class="mint" title="{{ claim.mint }}">
+                      {{ claim.symbol }}
+                    </span>
+                    <span class="amount">{{ claim.amount_text }}</span>
+                  </div>
+                  {% endfor %}
+                </article>
+                {% endfor %}
+              </div>
+            </details>
+            {% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+    </section>
+
+    <p class="meta">
+      <a href="/excluded">Review {{ excluded_count }} excluded transactions</a>
+    </p>
+  </main>
+  <script>
+    (function () {
+      const prevUrl = "/?year={{ prev_year }}&month={{ prev_month }}";
+      const nextUrl = "/?year={{ next_year }}&month={{ next_month }}";
+
+      function isTypingTarget(element) {
+        if (!element) {
+          return false;
+        }
+        const tag = (element.tagName || "").toUpperCase();
+        return tag === "INPUT" || tag === "TEXTAREA" || element.isContentEditable;
+      }
+
+      document.addEventListener("keydown", function (event) {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
+          return;
+        }
+        if (isTypingTarget(event.target)) {
+          return;
+        }
+        if (event.key === "ArrowLeft") {
+          window.location.href = prevUrl;
+        } else if (event.key === "ArrowRight") {
+          window.location.href = nextUrl;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Excluded Meteora Transactions</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="container">
+    <header class="toolbar toolbar-simple">
+      <a class="month-link" href="/">&#8592; Calendar</a>
+      <h1>Excluded Transactions</h1>
+      <div></div>
+    </header>
+
+    <p class="meta">
+      Review list from <code>excluded.txt</code>.
+      Total rows: {{ excluded_count }}.
+      Cached tx rows: {{ cache_row_count }}.
+      Missing cache entries: {{ missing_count }}.
+    </p>
+
+    <section class="table-wrap">
+      <table class="excluded-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Transaction</th>
+            <th>Time (UTC)</th>
+            <th>Meteora Instructions (Mint Delta By Instruction)</th>
+            <th>Wallet Positive Deltas</th>
+            <th>Claim-Scoped Deltas</th>
+            <th>Classification</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in excluded_rows %}
+          <tr class="{% if not row.has_transaction %}missing-row{% endif %}">
+            <td class="idx">{{ loop.index }}</td>
+            <td class="tx-col">
+              <a
+                href="https://solscan.io/tx/{{ row.signature }}"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ row.signature_short }}</a>
+              <div class="mono">{{ row.signature }}</div>
+            </td>
+            <td>{{ row.time_text }}</td>
+            <td>
+              {% if row.instructions %}
+              <ul class="cell-list">
+                {% for instruction in row.instructions %}
+                <li>
+                  <span class="instruction-chip {% if instruction.is_claim %}instruction-claim{% else %}instruction-other{% endif %}">
+                    #{{ instruction.index }} {{ instruction.name }}
+                  </span>
+                  {% if instruction.deltas %}
+                  <div class="delta-list">
+                    {% for delta in instruction.deltas %}
+                    <span class="delta-pill" title="{{ delta.mint }}">
+                      {{ delta.symbol }} {{ delta.amount_text }}
+                    </span>
+                    {% endfor %}
+                  </div>
+                  {% else %}
+                  <div class="muted-note">no positive wallet delta</div>
+                  {% endif %}
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <span class="muted-note">no Meteora instructions</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.wallet_deltas %}
+              <ul class="cell-list">
+                {% for delta in row.wallet_deltas %}
+                <li>
+                  <span class="delta-pill" title="{{ delta.mint }}">
+                    {{ delta.symbol }} {{ delta.amount_text }}
+                  </span>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <span class="muted-note">none</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.claim_scoped_deltas %}
+              <ul class="cell-list">
+                {% for delta in row.claim_scoped_deltas %}
+                <li>
+                  <span class="delta-pill" title="{{ delta.mint }}">
+                    {{ delta.symbol }} {{ delta.amount_text }}
+                  </span>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <span class="muted-note">none</span>
+              {% endif %}
+            </td>
+            <td class="classification">
+              <div>claim: {{ row.classification.claim }}</div>
+              <div>non_claim: {{ row.classification.non_claim }}</div>
+              <div>unknown: {{ row.classification.unknown }}</div>
+              <div>total: {{ row.classification.total }}</div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>
