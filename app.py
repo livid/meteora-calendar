@@ -1,14 +1,17 @@
 import calendar
+import hashlib
 import json
 import os
 import socket
 import sqlite3
+import threading
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set, Tuple
 
 import requests
-from flask import Flask, render_template, request
+from flask import Flask, jsonify, render_template, request
 
 import fetch as fetch_logic
 
@@ -21,13 +24,59 @@ KNOWN_SYMBOL_BY_MINT = {
 }
 MEMCACHE_KEY_PREFIX = "dex:token:v1:solana:"
 MEMCACHE_TTL_SECONDS = 600
+DAY_GRID_MEMCACHE_KEY_PREFIX = "calendar:day-grid:v1:"
+CURRENT_MONTH_DAY_GRID_TTL_SECONDS = 30
+PAST_MONTH_DAY_GRID_TTL_SECONDS = 600
 MEMCACHED_HOST = os.getenv("MEMCACHED_HOST", "127.0.0.1")
+FETCH_SIGNATURE_LIMIT = 1000
+FETCH_MAX_PAGES = 1
+FETCH_INTERVAL_SECONDS = 60
 try:
     MEMCACHED_PORT = int(os.getenv("MEMCACHED_PORT", "11211"))
 except ValueError:
     MEMCACHED_PORT = 11211
 
 app = Flask(__name__)
+fetch_worker_lock = threading.Lock()
+fetch_worker_thread: Optional[threading.Thread] = None
+
+
+def run_periodic_fetch() -> None:
+    while True:
+        started_at = time.time()
+        try:
+            fetch_logic.run_fetch(limit=FETCH_SIGNATURE_LIMIT, max_pages=FETCH_MAX_PAGES)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[fetch-scheduler] fetch failed: {exc}")
+
+        elapsed = max(time.time() - started_at, 0.0)
+        sleep_seconds = max(FETCH_INTERVAL_SECONDS - elapsed, 0.0)
+        print(f"[fetch-scheduler] sleeping={sleep_seconds:.1f}s")
+        time.sleep(sleep_seconds)
+
+
+def ensure_fetch_worker_started() -> None:
+    global fetch_worker_thread
+    with fetch_worker_lock:
+        if fetch_worker_thread is not None and fetch_worker_thread.is_alive():
+            return
+
+        fetch_worker_thread = threading.Thread(
+            target=run_periodic_fetch,
+            name="meteora-fetch-worker",
+            daemon=True,
+        )
+        fetch_worker_thread.start()
+        print(
+            "[fetch-scheduler] started "
+            f"(interval={FETCH_INTERVAL_SECONDS}s page_limit={FETCH_SIGNATURE_LIMIT})"
+        )
+
+
+def should_start_fetch_worker(debug_mode: bool) -> bool:
+    if not debug_mode:
+        return True
+    return os.getenv("WERKZEUG_RUN_MAIN") == "true"
 
 
 class MemcachedClient:
@@ -127,6 +176,26 @@ def fetch_rows_for_month(year: int, month: int) -> List[sqlite3.Row]:
         return []
     finally:
         connection.close()
+
+
+def build_month_data_version(rows: List[sqlite3.Row]) -> str:
+    digest = hashlib.sha256()
+    normalized_rows: List[Tuple[int, str, str, int, int]] = []
+    for row in rows:
+        normalized_rows.append(
+            (
+                int(row["timestamp"]),
+                str(row["signature"]),
+                str(row["mint"]),
+                int(row["amount"]),
+                int(row["decimals"]),
+            )
+        )
+
+    for timestamp, signature, mint, amount, decimals in sorted(normalized_rows):
+        digest.update(f"{timestamp}|{signature}|{mint}|{amount}|{decimals}\n".encode("utf-8"))
+
+    return digest.hexdigest()
 
 
 def parse_excluded_signature_line(line: str) -> Optional[str]:
@@ -421,6 +490,22 @@ def format_token_amount(raw_amount: int, token_decimals: int, display_decimals: 
     return f"{sign}{whole}.{fraction:0{display_decimals}d}"
 
 
+def add_thousands_separator(value: str) -> str:
+    text = str(value)
+    sign = ""
+    if text.startswith("-"):
+        sign = "-"
+        text = text[1:]
+
+    try:
+        if "." in text:
+            whole, fraction = text.split(".", 1)
+            return f"{sign}{int(whole):,}.{fraction}"
+        return f"{sign}{int(text):,}"
+    except ValueError:
+        return value
+
+
 def short_address(address: str, front: int = 4, back: int = 4) -> str:
     if len(address) <= front + back + 3:
         return address
@@ -429,6 +514,17 @@ def short_address(address: str, front: int = 4, back: int = 4) -> str:
 
 def memcache_key_for_mint(mint: str) -> str:
     return f"{MEMCACHE_KEY_PREFIX}{mint}"
+
+
+def day_grid_memcache_key(year: int, month: int, day: int) -> str:
+    return f"{DAY_GRID_MEMCACHE_KEY_PREFIX}{year:04d}-{month:02d}-{day:02d}"
+
+
+def day_grid_ttl_seconds(year: int, month: int) -> int:
+    now = datetime.now(timezone.utc)
+    if (year, month) < (now.year, now.month):
+        return PAST_MONTH_DAY_GRID_TTL_SECONDS
+    return CURRENT_MONTH_DAY_GRID_TTL_SECONDS
 
 
 def safe_float(value: object) -> Optional[float]:
@@ -563,13 +659,13 @@ def get_shared_token_meta_map(mints: Set[str]) -> Dict[str, Dict[str, object]]:
         return build_default_token_meta_map(mints)
 
 
-def build_day_data(
-    rows: List[sqlite3.Row], token_meta_map: Dict[str, Dict[str, object]]
-) -> Dict[int, Dict[str, object]]:
-    day_totals = defaultdict(lambda: defaultdict(lambda: {"amount": 0, "decimals": 0}))
-    day_transactions = defaultdict(dict)
+def build_day_entry(
+    day_rows: List[sqlite3.Row], token_meta_map: Dict[str, Dict[str, object]]
+) -> Dict[str, object]:
+    totals_by_mint = defaultdict(lambda: {"amount": 0, "decimals": 0})
+    transactions_by_signature = {}
 
-    for row in rows:
+    for row in day_rows:
         signature = str(row["signature"])
         timestamp = int(row["timestamp"])
         mint = str(row["mint"])
@@ -578,13 +674,12 @@ def build_day_data(
         symbol = str(token_meta_map.get(mint, {}).get("symbol", short_address(mint)))
         display_decimals = display_decimals_for_symbol(symbol)
 
-        day = datetime.fromtimestamp(timestamp, tz=timezone.utc).day
-        total_entry = day_totals[day][mint]
+        total_entry = totals_by_mint[mint]
         total_entry["amount"] += amount
         total_entry["decimals"] = decimals
         total_entry["mint"] = mint
 
-        tx_entry = day_transactions[day].setdefault(
+        tx_entry = transactions_by_signature.setdefault(
             signature,
             {"timestamp": timestamp, "claims": []},
         )
@@ -599,58 +694,97 @@ def build_day_data(
             }
         )
 
-    output: Dict[int, Dict[str, object]] = {}
-    for day, totals_for_day in day_totals.items():
-        totals = []
-        day_total_usd = 0.0
-        has_day_price = False
-        for mint, entry in sorted(totals_for_day.items(), key=lambda item: item[0]):
-            symbol = str(token_meta_map.get(mint, {}).get("symbol", short_address(mint)))
-            display_decimals = display_decimals_for_symbol(symbol)
-            price_usd = safe_float(token_meta_map.get(mint, {}).get("price_usd"))
-            if price_usd is not None:
-                has_day_price = True
-                day_total_usd += raw_amount_to_ui(entry["amount"], entry["decimals"]) * price_usd
+    totals = []
+    day_total_usd = 0.0
+    has_day_price = False
+    for mint, entry in totals_by_mint.items():
+        symbol = str(token_meta_map.get(mint, {}).get("symbol", short_address(mint)))
+        display_decimals = display_decimals_for_symbol(symbol)
+        price_usd = safe_float(token_meta_map.get(mint, {}).get("price_usd"))
+        usd_total = None
+        if price_usd is not None:
+            usd_total = raw_amount_to_ui(entry["amount"], entry["decimals"]) * price_usd
+            has_day_price = True
+            day_total_usd += usd_total
 
-            totals.append(
-                {
-                    "mint": mint,
-                    "mint_short": short_address(mint),
-                    "symbol": symbol,
-                    "amount": entry["amount"],
-                    "amount_text": format_token_amount(
-                        entry["amount"], entry["decimals"], display_decimals
-                    ),
-                    "decimals": entry["decimals"],
-                }
-            )
-
-        transactions = []
-        tx_items = sorted(
-            day_transactions[day].items(),
-            key=lambda item: item[1]["timestamp"],
-            reverse=True,
+        totals.append(
+            {
+                "mint": mint,
+                "mint_short": short_address(mint),
+                "symbol": symbol,
+                "amount": entry["amount"],
+                "amount_text": format_token_amount(entry["amount"], entry["decimals"], display_decimals),
+                "usd_value": usd_total,
+                "usd_text": format_usd_total(usd_total),
+                "decimals": entry["decimals"],
+            }
         )
-        for signature, tx in tx_items:
-            claims = sorted(tx["claims"], key=lambda claim: (claim["mint"], -claim["amount"]))
-            tx_time = datetime.fromtimestamp(tx["timestamp"], tz=timezone.utc).strftime(
-                "%Y-%m-%d %H:%M UTC"
-            )
-            transactions.append(
-                {
-                    "signature": signature,
-                    "signature_short": short_address(signature, front=8, back=8),
-                    "timestamp": tx["timestamp"],
-                    "time_text": tx_time,
-                    "claims": claims,
-                }
-            )
 
-        output[day] = {
-            "totals": totals,
-            "transactions": transactions,
-            "day_total_usd_text": format_usd_total(day_total_usd if has_day_price else None),
-        }
+    totals.sort(
+        key=lambda item: (
+            item["usd_value"] is None,
+            -(item["usd_value"] if item["usd_value"] is not None else 0.0),
+            str(item["symbol"]).lower(),
+        )
+    )
+
+    transactions = []
+    tx_items = sorted(
+        transactions_by_signature.items(),
+        key=lambda item: item[1]["timestamp"],
+        reverse=True,
+    )
+    for signature, tx in tx_items:
+        claims = sorted(tx["claims"], key=lambda claim: (claim["mint"], -claim["amount"]))
+        tx_time = datetime.fromtimestamp(tx["timestamp"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        transactions.append(
+            {
+                "signature": signature,
+                "signature_short": short_address(signature, front=8, back=8),
+                "timestamp": tx["timestamp"],
+                "time_text": tx_time,
+                "claims": claims,
+            }
+        )
+
+    return {
+        "totals": totals,
+        "transactions": transactions,
+        "day_total_usd_text": format_usd_total(day_total_usd if has_day_price else None),
+    }
+
+
+def build_day_data(
+    rows: List[sqlite3.Row],
+    token_meta_map: Dict[str, Dict[str, object]],
+    year: int,
+    month: int,
+    memcached: MemcachedClient,
+) -> Dict[int, Dict[str, object]]:
+    day_rows = defaultdict(list)
+    for row in rows:
+        timestamp = int(row["timestamp"])
+        day = datetime.fromtimestamp(timestamp, tz=timezone.utc).day
+        day_rows[day].append(row)
+
+    ttl_seconds = day_grid_ttl_seconds(year, month)
+    output: Dict[int, Dict[str, object]] = {}
+
+    for day in sorted(day_rows.keys()):
+        cache_key = day_grid_memcache_key(year, month, day)
+        cached = memcached.get(cache_key)
+        if cached:
+            try:
+                cached_entry = json.loads(cached)
+                if isinstance(cached_entry, dict):
+                    output[day] = cached_entry
+                    continue
+            except json.JSONDecodeError:
+                pass
+
+        day_entry = build_day_entry(day_rows[day], token_meta_map)
+        output[day] = day_entry
+        memcached.set(cache_key, json.dumps(day_entry), ttl_seconds)
 
     return output
 
@@ -678,6 +812,54 @@ def calculate_month_total_usd(
     return total_usd
 
 
+def build_month_totals(
+    rows: List[sqlite3.Row], token_meta_map: Dict[str, Dict[str, object]]
+) -> List[Dict[str, object]]:
+    totals_by_mint = defaultdict(lambda: {"amount": 0, "decimals": 0})
+
+    for row in rows:
+        mint = str(row["mint"])
+        if not mint:
+            continue
+
+        entry = totals_by_mint[mint]
+        entry["amount"] += int(row["amount"])
+        entry["decimals"] = int(row["decimals"])
+
+    totals: List[Dict[str, object]] = []
+    for mint, entry in totals_by_mint.items():
+        symbol = str(token_meta_map.get(mint, {}).get("symbol", short_address(mint)))
+        display_decimals = display_decimals_for_symbol(symbol)
+        price_usd = safe_float(token_meta_map.get(mint, {}).get("price_usd"))
+        usd_total = None
+        if price_usd is not None:
+            usd_total = raw_amount_to_ui(entry["amount"], entry["decimals"]) * price_usd
+        totals.append(
+            {
+                "mint": mint,
+                "mint_short": short_address(mint),
+                "symbol": symbol,
+                "amount": entry["amount"],
+                "amount_text": add_thousands_separator(
+                    format_token_amount(entry["amount"], entry["decimals"], display_decimals)
+                ),
+                "usd_value": usd_total,
+                "usd_text": format_usd_total(usd_total),
+                "decimals": entry["decimals"],
+            }
+        )
+
+    totals.sort(
+        key=lambda item: (
+            item["usd_value"] is None,
+            -(item["usd_value"] if item["usd_value"] is not None else 0.0),
+            str(item["symbol"]).lower(),
+        )
+    )
+
+    return totals
+
+
 def month_navigation(year: int, month: int) -> Dict[str, int]:
     if month == 1:
         prev_year, prev_month = year - 1, 12
@@ -697,15 +879,36 @@ def month_navigation(year: int, month: int) -> Dict[str, int]:
     }
 
 
+def month_average_divisors(year: int, month: int) -> Tuple[float, float]:
+    now = datetime.now(timezone.utc)
+    if (year, month) == (now.year, now.month):
+        # For current UTC month, average against elapsed UTC day/hour windows.
+        elapsed_days = max(now.day, 1)
+        elapsed_hours = max(((now.day - 1) * 24) + now.hour + 1, 1)
+        return float(elapsed_days), float(elapsed_hours)
+
+    days_in_month = calendar.monthrange(year, month)[1]
+    return float(days_in_month), float(days_in_month * 24)
+
+
 @app.route("/")
 def index():
     year, month = parse_year_month(request.args)
     rows = fetch_rows_for_month(year, month)
+    month_data_version = build_month_data_version(rows)
     excluded_count = len(load_excluded_signatures())
     mints = {str(row["mint"]) for row in rows if row["mint"]}
     token_meta_map = get_shared_token_meta_map(mints)
-    day_data = build_day_data(rows, token_meta_map)
+    memcached = MemcachedClient(MEMCACHED_HOST, MEMCACHED_PORT)
+    day_data = build_day_data(rows, token_meta_map, year, month, memcached)
     month_total_usd = calculate_month_total_usd(rows, token_meta_map)
+    month_totals = build_month_totals(rows, token_meta_map)
+    daily_divisor, hourly_divisor = month_average_divisors(year, month)
+    month_daily_avg_usd: Optional[float] = None
+    month_hourly_avg_usd: Optional[float] = None
+    if month_total_usd is not None:
+        month_daily_avg_usd = month_total_usd / daily_divisor
+        month_hourly_avg_usd = month_total_usd / hourly_divisor
 
     calendar_grid = calendar.Calendar(firstweekday=6).monthdayscalendar(year, month)
     month_title = datetime(year, month, 1, tzinfo=timezone.utc).strftime("%B %Y")
@@ -721,9 +924,34 @@ def index():
         day_data=day_data,
         row_count=len(rows),
         excluded_count=excluded_count,
+        month_data_version=month_data_version,
         month_total_usd_text=format_usd_total(month_total_usd),
+        month_daily_avg_usd_text=format_usd_total(month_daily_avg_usd),
+        month_hourly_avg_usd_text=format_usd_total(month_hourly_avg_usd),
+        month_totals=month_totals,
         **nav,
     )
+
+
+@app.route("/api/month-version")
+def month_version():
+    year, month = parse_year_month(request.args)
+    client_version = str(request.args.get("version") or "")
+
+    rows = fetch_rows_for_month(year, month)
+    current_version = build_month_data_version(rows)
+    has_new_data = bool(client_version and client_version != current_version)
+
+    response = jsonify(
+        {
+            "year": year,
+            "month": month,
+            "version": current_version,
+            "has_new_data": has_new_data,
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/excluded")
@@ -759,4 +987,7 @@ def excluded():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5026)
+    debug_mode = True
+    if should_start_fetch_worker(debug_mode):
+        ensure_fetch_worker_started()
+    app.run(host="0.0.0.0", debug=debug_mode, port=5026)

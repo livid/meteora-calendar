@@ -6,6 +6,7 @@ import sqlite3
 import time
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+import crayons
 import requests
 
 from config import RPC_URL, USER_ACCOUNT
@@ -36,7 +37,10 @@ def rpc_call(session: requests.Session, method: str, params: List[object]) -> ob
 
 
 def iter_signatures_for_address(
-    session: requests.Session, wallet_address: str, limit: int = 1000
+    session: requests.Session,
+    wallet_address: str,
+    limit: int = 1000,
+    max_pages: Optional[int] = None,
 ) -> Iterator[Dict[str, object]]:
     before: Optional[str] = None
     page = 0
@@ -62,6 +66,9 @@ def iter_signatures_for_address(
         for signature_info in result:
             if isinstance(signature_info, dict):
                 yield signature_info
+
+        if max_pages is not None and page >= max_pages:
+            break
 
         last_entry = result[-1]
         before = last_entry.get("signature") if isinstance(last_entry, dict) else None
@@ -848,7 +855,7 @@ def write_excluded_solscan_links(output_path: str, signatures: List[str]) -> Non
             output_file.write(f"https://solscan.io/tx/{signature}\n")
 
 
-def run_fetch() -> None:
+def run_fetch(limit: int = 1000, max_pages: Optional[int] = None) -> None:
     started_at = time.time()
     session = requests.Session()
     connection = sqlite3.connect(DB_PATH)
@@ -867,10 +874,16 @@ def run_fetch() -> None:
     pruned_rows = 0
     excluded_signatures: List[str] = []
 
-    print(f"[start] wallet={USER_ACCOUNT} db={DB_PATH}")
+    max_pages_text = "all" if max_pages is None else str(max_pages)
+    print(
+        f"[start] wallet={USER_ACCOUNT} db={DB_PATH} "
+        f"signature_limit={limit} max_pages={max_pages_text}"
+    )
 
     try:
-        for signature_info in iter_signatures_for_address(session, USER_ACCOUNT):
+        for signature_info in iter_signatures_for_address(
+            session, USER_ACCOUNT, limit=limit, max_pages=max_pages
+        ):
             signature = signature_info.get("signature")
             if not isinstance(signature, str):
                 continue
@@ -926,8 +939,10 @@ def run_fetch() -> None:
                                     for mint, details in list(deltas_by_mint.items())[:3]
                                 )
                                 print(
-                                    f"[match] signature={signature[:10]}... timestamp={int(timestamp)} "
-                                    f"rows={rows_written} deltas={delta_preview}"
+                                    crayons.green(
+                                        f"[match] signature={signature[:10]}... timestamp={int(timestamp)} "
+                                        f"rows={rows_written} deltas={delta_preview}"
+                                    )
                                 )
 
             if processed_signatures % 250 == 0:

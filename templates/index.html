@@ -14,9 +14,22 @@
       <a class="month-link" href="/?year={{ next_year }}&month={{ next_month }}">Next &#8594;</a>
     </header>
 
-    <p class="meta">
-      Showing Meteora `claim_fee` / `claim_reward` transactions. {{ row_count }} claim rows in this month (UTC). Monthly total (USD): {{ month_total_usd_text }}.
+    <p class="meta meta-summary">
+      {{ row_count }} claims (UTC month) · USD total: {{ month_total_usd_text }} ·
+      Daily avg: {{ month_daily_avg_usd_text }} · Hourly avg: {{ month_hourly_avg_usd_text }}
     </p>
+
+    {% if month_totals %}
+    <div class="month-mint-totals month-mint-totals-top" aria-label="Monthly totals by mint">
+      {% for total in month_totals %}
+      <div class="month-mint-total">
+        <span class="mint">{{ total.symbol }}</span>
+        <span class="amount amount-token">{{ total.amount_text }}</span>
+        <span class="amount amount-usd">{{ total.usd_text }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
 
     <section class="calendar">
       {% for weekday in weekday_names %}
@@ -44,7 +57,8 @@
                 <span class="mint" title="{{ total.mint }}">
                   {{ total.symbol }}
                 </span>
-                <span class="amount">{{ total.amount_text }}</span>
+                <span class="amount amount-token">{{ total.amount_text }}</span>
+                <span class="amount amount-usd">{{ total.usd_text }}</span>
               </div>
               {% endfor %}
             </div>
@@ -79,14 +93,21 @@
       {% endfor %}
     </section>
 
-    <p class="meta">
-      <a href="/excluded">Review {{ excluded_count }} excluded transactions</a>
-    </p>
+    <section class="meta meta-footer">
+      <div class="meta-footer-link-row">
+        <a href="/excluded">Review {{ excluded_count }} excluded transactions</a>
+      </div>
+    </section>
   </main>
   <script>
     (function () {
       const prevUrl = "/?year={{ prev_year }}&month={{ prev_month }}";
       const nextUrl = "/?year={{ next_year }}&month={{ next_month }}";
+      const pollUrl = "{{ url_for('month_version') }}";
+      const pollYear = {{ year }};
+      const pollMonth = {{ month }};
+      let currentMonthVersion = "{{ month_data_version }}";
+      const pollIntervalMs = 60000;
 
       function isTypingTarget(element) {
         if (!element) {
@@ -107,6 +128,50 @@
           window.location.href = prevUrl;
         } else if (event.key === "ArrowRight") {
           window.location.href = nextUrl;
+        }
+      });
+
+      async function pollForMonthUpdates() {
+        if (document.visibilityState === "hidden") {
+          return;
+        }
+
+        const params = new URLSearchParams({
+          year: String(pollYear),
+          month: String(pollMonth),
+          version: currentMonthVersion,
+        });
+
+        try {
+          const response = await fetch(`${pollUrl}?${params.toString()}`, {
+            cache: "no-store",
+          });
+          if (!response.ok) {
+            return;
+          }
+
+          const payload = await response.json();
+          if (!payload || typeof payload !== "object") {
+            return;
+          }
+
+          if (payload.has_new_data) {
+            window.location.reload();
+            return;
+          }
+
+          if (typeof payload.version === "string" && payload.version.length > 0) {
+            currentMonthVersion = payload.version;
+          }
+        } catch (_error) {
+          // Ignore transient polling errors; next interval will retry.
+        }
+      }
+
+      window.setInterval(pollForMonthUpdates, pollIntervalMs);
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") {
+          pollForMonthUpdates();
         }
       });
     })();
