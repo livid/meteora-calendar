@@ -1,8 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
+  <script>
+    (function() {
+      var t = localStorage.getItem('theme');
+      if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        document.getElementById('theme-color').setAttribute('content', '#0f1219');
+      }
+    })();
+  </script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7fb" id="theme-color">
   <title>Excluded Meteora Transactions</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
@@ -115,5 +125,20 @@
       </table>
     </section>
   </main>
+  <button class="theme-toggle" aria-label="Toggle dark mode" onclick="toggleTheme()">
+    <span class="icon-moon">&#9790;</span>
+    <span class="icon-sun">&#9788;</span>
+  </button>
+  <script>
+    function toggleTheme() {
+      var el = document.documentElement;
+      el.classList.add('theme-transition');
+      var next = el.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      el.setAttribute('data-theme', next);
+      localStorage.setItem('theme', next);
+      document.getElementById('theme-color').setAttribute('content', next === 'dark' ? '#0f1219' : '#f4f7fb');
+      setTimeout(function() { el.classList.remove('theme-transition'); }, 400);
+    }
+  </script>
 </body>
 </html>

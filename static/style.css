@@ -1,22 +1,71 @@
+html {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 :root {
   --bg: #f4f7fb;
+  --bg-highlight: #fdfefe;
   --surface: #ffffff;
   --border: #d5dde8;
   --text: #142034;
   --muted: #5b6880;
   --accent: #0c6adf;
   --accent-soft: #e8f1ff;
+  --surface-alt: #f8fbff;
+  --positive: #4e7b33;
+  --header-bg: #eef2f8;
+  --empty-bg: #f7f9fc;
+  --chip-claim-bg: #e8f8ed;
+  --chip-claim-text: #2f6d3c;
+  --chip-other-bg: #f8ecdf;
+  --chip-other-text: #7a4b20;
+  --missing-bg: #fff8f0;
 }
 
-* {
+[data-theme="dark"] {
+  --bg: #0f1219;
+  --bg-highlight: #111420;
+  --surface: #1a1e2a;
+  --border: #2b3040;
+  --text: #dfe3ec;
+  --muted: #8892a6;
+  --accent: #5a9df5;
+  --accent-soft: #1a2a48;
+  --surface-alt: #1e2230;
+  --positive: #6ec05a;
+  --header-bg: #151924;
+  --empty-bg: #13161f;
+  --chip-claim-bg: #1a3327;
+  --chip-claim-text: #6ec06a;
+  --chip-other-bg: #33261a;
+  --chip-other-text: #d4a06a;
+  --missing-bg: #2a2010;
+}
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
+}
+
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition: background 0.35s ease, background-color 0.35s ease, color 0.35s ease,
+    border-color 0.35s ease, box-shadow 0.35s ease !important;
 }
 
 body {
   margin: 0;
   font-family: "SF Pro Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   color: var(--text);
-  background: radial-gradient(circle at top left, #fdfefe 0%, var(--bg) 58%);
+  background-color: var(--bg);
+  background-image: radial-gradient(circle at top left, var(--bg-highlight) 0%, var(--bg) 58%);
 }
 
 .container {
@@ -93,7 +142,7 @@ body {
   padding: 0.14rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: #f8fbff;
+  background: var(--surface-alt);
   font-size: 0.82rem;
 }
 
@@ -103,7 +152,7 @@ body {
 
 .month-mint-total .amount-usd {
   display: none;
-  color: #4e7b33;
+  color: var(--positive);
   font-weight: 700;
 }
 
@@ -132,7 +181,7 @@ body {
   font-weight: 700;
   text-align: center;
   border-bottom: 1px solid var(--border);
-  background: #eef2f8;
+  background: var(--header-bg);
 }
 
 .day {
@@ -147,11 +196,11 @@ body {
 }
 
 .day.empty {
-  background: #f7f9fc;
+  background: var(--empty-bg);
 }
 
 .day.has-data {
-  background: linear-gradient(180deg, #ffffff 0%, var(--accent-soft) 100%);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--accent-soft) 100%);
 }
 
 .day-number {
@@ -170,7 +219,7 @@ body {
 .day-total {
   font-size: 0.82rem;
   font-weight: 700;
-  color: #4e7b33;
+  color: var(--positive);
   font-variant-numeric: tabular-nums;
 }
 
@@ -197,7 +246,7 @@ body {
 
 .total-row .amount-usd {
   display: none;
-  color: #4e7b33;
+  color: var(--positive);
   font-weight: 700;
 }
 
@@ -283,7 +332,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #eef2f8;
+  background: var(--header-bg);
   font-weight: 700;
 }
 
@@ -322,13 +371,13 @@ body {
 }
 
 .instruction-claim {
-  background: #e8f8ed;
-  color: #2f6d3c;
+  background: var(--chip-claim-bg);
+  color: var(--chip-claim-text);
 }
 
 .instruction-other {
-  background: #f8ecdf;
-  color: #7a4b20;
+  background: var(--chip-other-bg);
+  color: var(--chip-other-text);
 }
 
 .delta-list {
@@ -343,7 +392,7 @@ body {
   border-radius: 999px;
   border: 1px solid var(--border);
   padding: 0.1rem 0.45rem;
-  background: #f8fbff;
+  background: var(--surface-alt);
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
 }
@@ -359,7 +408,49 @@ body {
 }
 
 .missing-row {
-  background: #fff8f0;
+  background: var(--missing-bg);
+}
+
+/* Theme toggle */
+.theme-toggle {
+  position: fixed;
+  bottom: 1rem;
+  right: 1rem;
+  z-index: 100;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.theme-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.theme-toggle .icon-sun,
+.theme-toggle .icon-moon {
+  grid-area: 1 / 1;
+}
+
+.theme-toggle .icon-sun {
+  display: none;
+}
+
+[data-theme="dark"] .theme-toggle .icon-sun {
+  display: block;
+}
+
+[data-theme="dark"] .theme-toggle .icon-moon {
+  display: none;
 }
 
 @media (max-width: 920px) {
